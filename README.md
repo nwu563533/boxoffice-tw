@@ -36,6 +36,7 @@ site/      網站（GitHub Pages 從這裡部署）
 
 ```
 python3 scripts/fetch_official.py                    # 抓官方資料、存快照
+python3 scripts/fetch_official.py --offline          # 不抓資料，只用現有快照重算每週票房
 python3 scripts/import_weekend_export.py 檔案.csv 片名  # 轉官網單片週末票房匯出檔
 python3 scripts/import_daily.py                      # 轉台北票房觀測站截圖轉錄稿
 python3 scripts/fetch_wiki_views.py 條目 起日 迄日      # 抓維基瀏覽量

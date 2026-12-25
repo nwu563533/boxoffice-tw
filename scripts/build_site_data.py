@@ -32,9 +32,10 @@ def num(v):
 def main():
     cum = rows('national_cumulative.csv')
     films = rows('films.csv')
-    by_name = {}
+    by_name, by_key = {}, {}
     for r in cum:
         by_name.setdefault(r['片名'], r)
+        by_key.setdefault((r['片名'], r['上映日']), r)  # 同名片（例如兩部《怪物》）要連上映日一起比對
 
     weekly = collections.defaultdict(list)
     for r in rows('weekly_national.csv'):
@@ -90,7 +91,7 @@ def main():
 
     out_films = []
     for f in films:
-        c = by_name.get(f['片名'], {})
+        c = by_key.get((f['片名'], f['上映日'])) or by_name.get(f['片名'], {})
         out_films.append({
             'name': f['片名'], 'release': f['上映日'], 'group': f['分組'], 'why': f['為什麼選'],
             'distributor': c.get('發行商', ''), 'producer': c.get('製作', ''), 'theaters': num(c.get('院數')),
@@ -105,7 +106,14 @@ def main():
             'ptt': ptt.get(f['片名'], []),
         })
 
-    tw = [r for r in cum if r['國別'] in ('中華民國', '台灣', '臺灣') and r['上映日'][:4] in ('2025', '2026')]
+    # 國片排行的年份範圍：從追蹤片（films.csv）最早的上映年份，到最新快照的年份。跨年後自動把新的一年算進來，不用改程式
+    snaps = sorted((D / 'snapshots').glob('*.json'))
+    latest_year = int(snaps[-1].stem[:4]) if snaps else datetime.date.today().year
+    first_year = min((int(f['上映日'][:4]) for f in films if f.get('上映日', '')[:4].isdigit()), default=latest_year - 1)
+    first_year = min(first_year, latest_year - 1)
+    years = {str(y) for y in range(first_year, latest_year + 1)}
+    years_label = f'{first_year}–{latest_year}'
+    tw = [r for r in cum if r['國別'] in ('中華民國', '台灣', '臺灣') and r['上映日'][:4] in years]
     dist = collections.defaultdict(lambda: {'films': 0, 'amount': 0, 'titles': []})
     for r in tw:
         k = r['發行商'] or '（未登記）'
@@ -116,12 +124,19 @@ def main():
 
     nat = rows('weekly_national.csv')
     last = max((r['週截止日'] for r in nat), default='')
+    last_row = next((r for r in nat if r['週截止日'] == last), {})
+    week_start, week_days = last_row.get('週起日', ''), int(num(last_row.get('天數')))
     tw_names = {norm(r['片名']) for r in cum if r['國別'] in ('中華民國', '台灣', '臺灣')}
     # 官方累計資料每週三才更新，剛上映的國片還查不到國別；data/tw_manual.csv 是手動補的名單（附來源），官方資料進來後可以拿掉
     manual = ROOT / 'data' / 'tw_manual.csv'
     if manual.exists():
         with open(manual, encoding='utf-8') as f:
-            tw_names |= {norm(r['片名']) for r in csv.DictReader(f)}
+            manual_names = [r['片名'] for r in csv.DictReader(f)]
+        tw_names |= {norm(n) for n in manual_names}
+        official_tw = {norm(r['片名']) for r in cum if r['國別'] in ('中華民國', '台灣', '臺灣')}
+        for n in manual_names:
+            if norm(n) in official_tw:
+                print(f'提醒：《{n}》官方資料已經登記為國片，可以從 data/tw_manual.csv 拿掉')
     this_week = sorted(({'name': r['片名'], 'distributor': r['發行商'], 'theaters': num(r['院數']),
                          'amount': num(r['當週金額']), 'tw': norm(r['片名']) in tw_names}
                         for r in nat if r['週截止日'] == last), key=lambda x: -x['amount'])[:10]
@@ -149,7 +164,6 @@ def main():
                           'people': r['人次'], 'change': r['變動率'], 'tw': norm(r['片名']) in tw_names}
                          for r in daily if r['地區'] == region and r['類型'] == '週末' and r['日期'] == k]}
 
-    snaps = sorted((D / 'snapshots').glob('*.json'))
     out = {
         'updated': snaps[-1].stem if snaps else '',
         'snapshots': len(snaps),
@@ -160,6 +174,10 @@ def main():
         'distributors': dist_list[:15],
         'this_week': this_week,
         'this_week_label': f'{last} 那一週' if last else '',
+        'this_week_start': week_start,
+        'this_week_end': last,
+        'this_week_days': week_days,
+        'tw_years_label': years_label,
         'taipei_daily': taipei_daily,
         'taipei_latest': {'date': latest_tp, 'rows': day_table('台北', latest_tp)},
         'national_latest': {'date': latest_all, 'rows': day_table('全台', latest_all)},
@@ -167,7 +185,7 @@ def main():
         'weekend_national': weekend('全台'),
     }
     (ROOT / 'site' / 'data.json').write_text(json.dumps(out, ensure_ascii=False), encoding='utf-8')
-    print(f"site/data.json：{len(out_films)} 部追蹤片、{len(tw)} 部 2025–26 國片、{len(dist_list)} 家發行商，資料截至 {out['updated']}")
+    print(f"site/data.json：{len(out_films)} 部追蹤片、{len(tw)} 部 {years_label} 國片、{len(dist_list)} 家發行商，資料截至 {out['updated']}")
 
 
 if __name__ == '__main__':

@@ -51,14 +51,14 @@
   </section>
 
   <section>
-    <h2>2025–2026 國片累計票房前 15 名</h2>
+    <h2><span class="twYears">近兩年</span>國片累計票房前 15 名</h2>
     <p class="sub">紅色是案例分析用的片。只算國別登記為「中華民國／台灣」的片，合拍片可能漏列。</p>
     <div class="bars" id="topBars"></div>
   </section>
 
   <section>
     <h2>發行商</h2>
-    <p class="sub">2025–2026 上映的國片，依票房資料登記的發行商加總。</p>
+    <p class="sub"><span class="twYears">近兩年</span>上映的國片，依票房資料登記的發行商加總。</p>
     <table><thead><tr><th>發行商</th><th class="n">部數</th><th class="n">累計票房</th></tr></thead><tbody id="distRows"></tbody></table>
   </section>
 </main>
@@ -74,12 +74,19 @@
 fetch('data.json', { cache: 'no-cache' }).then(r => r.json()).then(d => {
   document.getElementById('meta').textContent = `全國資料截至 ${d.updated}｜已累積 ${d.snapshots} 週快照`;
   const tracked = new Set(d.films.map(f => f.name));
+  if (d.tw_years_label) document.querySelectorAll('.twYears').forEach(el => { el.textContent = d.tw_years_label + ' '; });
 
   const wb = document.getElementById('weekBox');
   if (!d.this_week.length) {
     wb.innerHTML = `<div class="note">每週票房要兩份快照相減才算得出來。第一份是 ${d.updated}，下一次自動更新後就會出現本週排行。</div>`;
   } else {
-    document.getElementById('weekSub').textContent = `${d.this_week_label}（週一～週日）全國票房，前 10 名。`;
+    // 官方資料截止日不一定是週日，這時一「週」可能是 5 天或 9 天，照實標出來
+    const md = x => x.slice(5).replace('-', '/');
+    const span = d.this_week_start && d.this_week_days
+      ? (d.this_week_days === 7 ? `${md(d.this_week_start)}–${md(d.this_week_end)}（週一～週日）`
+                                 : `${md(d.this_week_start)}–${md(d.this_week_end)}（${d.this_week_days} 天，官方資料這次的截止日不是週日，不是完整的一週）`)
+      : `${d.this_week_label}（週一～週日）`;
+    document.getElementById('weekSub').textContent = `${span}全國票房，前 10 名。`;
     wb.innerHTML = `<table><thead><tr><th>#</th><th>片名</th><th>發行商</th><th class="n">院數</th><th class="n">當週票房</th></tr></thead><tbody>` +
       d.this_week.map((x, i) => `<tr class="${x.tw ? 'hl' : ''}"><td>${i + 1}</td><td>${x.name}</td><td>${x.distributor}</td><td class="n">${x.theaters}</td><td class="n">${fmt(x.amount)}</td></tr>`).join('') +
       `</tbody></table><p class="sub" style="margin-top:10px">底色標示的是國片。</p>`;
