@@ -4,45 +4,99 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '0 2 * * 3'   # 每週三 10:00（台灣時間）。官方約週二更新上一週資料
+    # 官方約週二更新上一週資料。排在非整點，避開 GitHub 排程最擁擠的整點
+    - cron: '17 2 * * 3'   # 主排程：每週三 10:17（台灣時間）
+    - cron: '43 3 * * 4'   # 備援：每週四 11:43（台灣時間）。週三沒跑到或官方晚更新時再試一次；資料已是新的就跳過
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
+# 排程／手動抓資料用自己的群組，不跟一般 push 的部署搶同一個排隊位置，排隊中的排程就不會被新的 push 取消
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'push' && 'site-push' || 'weekly-fetch' }}
   cancel-in-progress: false
+
+env:
+  BACKUP_CRON: '43 3 * * 4'
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      skip: ${{ steps.fetch.outputs.skip }}
     steps:
+      # 一律拿 main 最新的版本來建，避免 push 觸發的部署蓋掉 bot 剛 commit 的週資料
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: 抓官方資料（排程與手動觸發才跑）
+        id: fetch
         if: github.event_name != 'push'
-        run: python scripts/fetch_official.py
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ "$SCHEDULE" = "$BACKUP_CRON" ]; then
+            # 備援排程：資料已是新的就跳過；不是新的就抓，抓完還是舊的就讓 job 失敗（GitHub 會寄信）
+            python scripts/fetch_official.py --skip-if-fresh --strict
+          else
+            # 主排程與手動：官方還沒更新只發警告，留給週四的備援排程再試
+            python scripts/fetch_official.py
+          fi
       - run: python scripts/build_site_data.py
-      - name: 有變動才 commit
-        if: github.event_name != 'push'
+        if: steps.fetch.outputs.skip != 'true'
+      - name: 有變動才 commit，先跟上 main 再 push（最多試 4 次）
+        if: github.event_name != 'push' && steps.fetch.outputs.skip != 'true'
         run: |
           git config user.name "boxoffice-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data site/data.json
-          git diff --cached --quiet || git commit -m "每週票房更新 $(date +%F)"
-          git push
+          # 先把這次抓到的快照收起來。data/ 底下的 CSV 和 site/data.json 都是從快照算出來的，
+          # 所以每次 push 前都在 main 最新版上重算一次（等同 pull --rebase，但遇到你剛好也 push 了 data.json 時不會衝突）
+          mkdir -p "$RUNNER_TEMP/snapshots"
+          cp data/snapshots/*.json "$RUNNER_TEMP/snapshots/"
+          for i in 1 2 3 4; do
+            git fetch origin main
+            git reset --hard origin/main
+            for f in "$RUNNER_TEMP/snapshots/"*.json; do
+              [ -e "data/snapshots/$(basename "$f")" ] || cp "$f" data/snapshots/
+            done
+            python scripts/fetch_official.py --offline
+            python scripts/build_site_data.py
+            git add data site/data.json
+            if git diff --cached --quiet; then
+              echo "沒有變動，不用 commit"
+              exit 0
+            fi
+            git commit -m "每週票房更新 $(date +%F)"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "push 失敗（可能 main 剛好有新的 commit），$((i * 15)) 秒後重試"
+            sleep $((i * 15))
+          done
+          echo "::error::push 試了 4 次都失敗"
+          exit 1
       - uses: actions/upload-pages-artifact@v3
+        if: steps.fetch.outputs.skip != 'true'
         with:
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    # 部署本身仍然一次只跑一個
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
